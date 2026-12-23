@@ -1113,7 +1113,7 @@ function initNavigation() {
   });
 
   window.addEventListener("resize", () => {
-    if (window.innerWidth > 960) setMenuOpen(false);
+    if (window.innerWidth > 1120) setMenuOpen(false);
   });
 
   // Sticky header styling on scroll
