@@ -1337,6 +1337,237 @@ function initPointerEffects() {
   });
 }
 
+function initSmokyCursor() {
+  if (prefersReducedMotion()) return;
+
+  const finePointer = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  if (!finePointer) return;
+
+  const canvas = document.getElementById("smokyCursorCanvas");
+  if (!canvas || !canvas.getContext) return;
+
+  const ctx = canvas.getContext("2d", { alpha: true });
+  if (!ctx) return;
+
+  // Theme-matched smoky vapor palette (RGB strings)
+  const PALETTE = [
+    "139, 92, 246",  // Electric purple (#8B5CF6)
+    "167, 139, 250", // Soft violet (#A78BFA)
+    "56, 189, 248",  // Neon blue (#38BDF8)
+    "125, 211, 252"  // Icy cyan (#7DD3FC)
+  ];
+
+  // Pre-render soft wispy smoke sprites once for smooth 60fps rendering
+  const SPRITE_SIZE = 128;
+  const sprites = PALETTE.map((rgb) => {
+    const offscreen = document.createElement("canvas");
+    offscreen.width = SPRITE_SIZE;
+    offscreen.height = SPRITE_SIZE;
+    const octx = offscreen.getContext("2d");
+    const c = SPRITE_SIZE / 2;
+
+    const grad = octx.createRadialGradient(c, c, 2, c, c, c);
+    grad.addColorStop(0, `rgba(${rgb}, 0.52)`);
+    grad.addColorStop(0.28, `rgba(${rgb}, 0.28)`);
+    grad.addColorStop(0.62, `rgba(${rgb}, 0.08)`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+
+    octx.fillStyle = grad;
+    octx.fillRect(0, 0, SPRITE_SIZE, SPRITE_SIZE);
+
+    // Subtle off-center lobe for organic cloud texture
+    const lobe = octx.createRadialGradient(c + 16, c - 10, 2, c + 12, c - 8, c * 0.65);
+    lobe.addColorStop(0, `rgba(${rgb}, 0.24)`);
+    lobe.addColorStop(0.55, `rgba(${rgb}, 0.06)`);
+    lobe.addColorStop(1, `rgba(${rgb}, 0)`);
+    octx.fillStyle = lobe;
+    octx.fillRect(0, 0, SPRITE_SIZE, SPRITE_SIZE);
+
+    return offscreen;
+  });
+
+  const MAX_PARTICLES = 150;
+  const particles = [];
+  let width = 0;
+  let height = 0;
+  let rafId = null;
+  let lastTime = 0;
+  let lastX = null;
+  let lastY = null;
+  let colorTick = 0;
+
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+
+  resize();
+  window.addEventListener("resize", resize, { passive: true });
+
+  const spawnPuff = (x, y, vx, vy, burst = false) => {
+    if (particles.length >= MAX_PARTICLES) {
+      particles.shift();
+    }
+
+    const angle = Math.random() * Math.PI * 2;
+    const speed = burst ? 0.6 + Math.random() * 1.4 : 0.12 + Math.random() * 0.4;
+    const baseSize = burst ? 26 + Math.random() * 24 : 20 + Math.random() * 22;
+
+    colorTick += 1;
+    const spriteIndex = Math.floor((colorTick * 0.35 + Math.random() * 0.9) % sprites.length);
+
+    particles.push({
+      x: x + (Math.random() - 0.5) * (burst ? 8 : 6),
+      y: y + (Math.random() - 0.5) * (burst ? 8 : 6),
+      vx: vx * 0.12 + Math.cos(angle) * speed,
+      vy: vy * 0.12 + Math.sin(angle) * speed - (burst ? 0.25 : 0.38),
+      size: baseSize,
+      grow: burst ? 52 + Math.random() * 38 : 42 + Math.random() * 36,
+      rotation: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 0.9,
+      life: 0,
+      maxLife: burst ? 0.75 + Math.random() * 0.45 : 0.65 + Math.random() * 0.55,
+      alpha: burst ? 0.42 : 0.26 + Math.random() * 0.12,
+      wobblePhase: Math.random() * Math.PI * 2,
+      wobbleSpeed: 2.2 + Math.random() * 2.1,
+      sprite: sprites[spriteIndex]
+    });
+  };
+
+  const renderFrame = (timestamp) => {
+    if (!lastTime) lastTime = timestamp;
+    const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+    lastTime = timestamp;
+
+    ctx.clearRect(0, 0, width, height);
+
+    for (let i = particles.length - 1; i >= 0; i -= 1) {
+      const p = particles[i];
+      p.life += dt;
+
+      if (p.life >= p.maxLife) {
+        particles.splice(i, 1);
+        continue;
+      }
+
+      const t = p.life / p.maxLife;
+      // Gentle swirling vapor motion + soft drag
+      p.wobblePhase += p.wobbleSpeed * dt;
+      p.x += (p.vx + Math.sin(p.wobblePhase) * 0.32) * (dt * 60);
+      p.y += (p.vy + Math.cos(p.wobblePhase * 0.8) * 0.18) * (dt * 60);
+      p.vx *= 0.965;
+      p.vy *= 0.965;
+      p.rotation += p.spin * dt;
+
+      // Smooth fade-in then long feathery dissolve
+      const fadeIn = Math.min(t / 0.16, 1);
+      const fadeOut = Math.pow(1 - t, 1.85);
+      const drawAlpha = p.alpha * fadeIn * fadeOut;
+      const drawSize = p.size + p.grow * (1 - Math.pow(1 - t, 2));
+
+      ctx.save();
+      ctx.globalAlpha = drawAlpha;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rotation);
+      ctx.drawImage(p.sprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
+      ctx.restore();
+    }
+
+    if (particles.length > 0) {
+      rafId = requestAnimationFrame(renderFrame);
+    } else {
+      rafId = null;
+      lastTime = 0;
+    }
+  };
+
+  const ensureLoop = () => {
+    if (rafId === null) {
+      lastTime = 0;
+      rafId = requestAnimationFrame(renderFrame);
+    }
+  };
+
+  document.addEventListener(
+    "pointermove",
+    (event) => {
+      if (event.pointerType && event.pointerType !== "mouse" && event.pointerType !== "pen") {
+        return;
+      }
+
+      const x = event.clientX;
+      const y = event.clientY;
+
+      if (lastX === null || lastY === null) {
+        lastX = x;
+        lastY = y;
+        spawnPuff(x, y, 0, 0);
+        ensureLoop();
+        return;
+      }
+
+      const dx = x - lastX;
+      const dy = y - lastY;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist >= 4) {
+        const steps = Math.min(Math.floor(dist / 10) + 1, 5);
+        for (let s = 1; s <= steps; s += 1) {
+          const ratio = s / steps;
+          spawnPuff(lastX + dx * ratio, lastY + dy * ratio, dx / steps, dy / steps);
+        }
+        lastX = x;
+        lastY = y;
+        ensureLoop();
+      }
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.pointerType && event.pointerType !== "mouse" && event.pointerType !== "pen") {
+        return;
+      }
+      for (let i = 0; i < 6; i += 1) {
+        spawnPuff(event.clientX, event.clientY, 0, 0, true);
+      }
+      ensureLoop();
+    },
+    { passive: true }
+  );
+
+  document.addEventListener("pointerleave", () => {
+    lastX = null;
+    lastY = null;
+  });
+
+  window.addEventListener("blur", () => {
+    lastX = null;
+    lastY = null;
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      particles.length = 0;
+      ctx.clearRect(0, 0, width, height);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastX = null;
+      lastY = null;
+    }
+  });
+}
+
 function initDelegatedClicks() {
   document.addEventListener("click", (event) => {
     const copyBtn = event.target.closest?.("[data-copy]");
@@ -1503,6 +1734,7 @@ function initPortfolio() {
   initAchievementCounter();
   initBackToTop();
   initPointerEffects();
+  initSmokyCursor();
   initDelegatedClicks();
   initContactForm();
   initPageLoader();
